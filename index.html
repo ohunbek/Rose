@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Для тебя</title>
+  <script src="https://telegram.org"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #040305;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+      font-family: "Courier New", monospace;
+    }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<script>
+  const tg = window.Telegram?.WebApp;
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    if (tg.setHeaderColor) tg.setHeaderColor("#040305");
+    if (tg.setBackgroundColor) tg.setBackgroundColor("#040305");
+  }
+
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+
+  const PHRASE = "для*тебя*";
+  const COLS = 54;
+  const ROWS = 52;
+  let cellW, cellH, offsetX, offsetY;
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const size = Math.min(canvas.width / COLS, canvas.height / (ROWS * 1.25));
+    cellW = size;
+    cellH = size * 1.25;
+    offsetX = (canvas.width - COLS * cellW) / 2;
+    offsetY = (canvas.height - ROWS * cellH) / 2;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function ease(x) {
+    x = Math.max(0, Math.min(1, x));
+    return 1 - Math.pow(1 - x, 3);
+  }
+
+  const start = performance.now();
+
+  function render(now) {
+    const t = (now - start) / 1000;
+    const stemGrow = ease(t / 1.1);
+    const bloom = ease((t - 0.5) / 4.2);
+    const sway = Math.sin(t * 1.3) * 0.08 * ease((t - 2.0) / 2.0);
+
+    ctx.fillStyle = "#040305";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const zbuf = Array.from({ length: ROWS }, () => Array(COLS).fill(-Infinity));
+    const grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+
+    const cx = COLS / 2;
+    const cy = 19.5;
+
+    // 1. Изогнутый стебель (растёт снизу вверх)
+    const stemTop = 27;
+    const stemBottom = ROWS - 2;
+    const currentTop = Math.floor(stemBottom - (stemBottom - stemTop) * stemGrow);
+
+    for (let y = stemBottom; y >= currentTop; y--) {
+      const progress = (stemBottom - y) / (stemBottom - stemTop);
+      const curve = Math.sin(progress * Math.PI * 1.2) * 1.6 + sway * progress * 8;
+      const sx = Math.round(cx + curve);
+      for (let dx = -1; dx <= 0; dx++) {
+        const px = sx + dx;
+        if (px >= 0 && px < COLS && y >= 0 && y < ROWS) {
+          zbuf[y][px] = -5;
+          const idx = (y * COLS + px) % PHRASE.length;
+          const shade = dx === 0 ? 1.0 : 0.65;
+          grid[y][px] = {
+            ch: PHRASE[idx],
+            r: Math.floor(28 * shade),
+            g: Math.floor(62 * shade),
+            b: Math.floor(40 * shade),
+            glow: false
+          };
+        }
+      }
+    }
+
+    // 2. Объёмные листья с прожилками
+    const leaves = [
+      { baseY: 36, dir: -1, delay: 0.45 },
+      { baseY: 41, dir: 1, delay: 0.65 }
+    ];
+
+    for (const leaf of leaves) {
+      const lGrow = ease((t - leaf.delay) / 0.9);
+      if (lGrow <= 0) continue;
+      const maxLen = Math.floor(12 * lGrow);
+      for (let i = 1; i <= maxLen; i++) {
+        const frac = i / 12;
+        const lx = Math.round(cx + leaf.dir * i * 1.15 + sway * 4);
+        const ly = Math.round(leaf.baseY - Math.sin(frac * Math.PI) * 2.8 - i * 0.12);
+        const thick = Math.max(0, Math.round(Math.sin(frac * Math.PI) * 2.1));
+        for (let dy = -thick; dy <= thick; dy++) {
+          const py = ly + dy;
+          if (lx >= 0 && lx < COLS && py >= 0 && py < ROWS && zbuf[py][lx] < -2) {
+            zbuf[py][lx] = -2;
+            const idx = (py * COLS + lx) % PHRASE.length;
+            const edge = Math.abs(dy) === thick ? 1.25 : 0.85;
+            grid[py][lx] = {
+              ch: PHRASE[idx],
+              r: Math.floor(34 * edge),
+              g: Math.floor(78 * edge),
+              b: Math.floor(48 * edge),
+              glow: false
+            };
+          }
+        }
+      }
+    }
+
+    // 3. 3D-бутон розы (параметрическая сетка лепестков с z-буфером)
+    const tilt = 0.52 + sway * 0.4; // Наклон цветка к зрителю
+    const cosT = Math.cos(tilt);
+    const sinT = Math.sin(tilt);
+    const rotY = t * 0.22; // Лёгкое вращение вокруг оси
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+
+    const U_STEPS = 140;
+    const V_STEPS = 48;
+
+    for (let iu = 0; iu < U_STEPS; iu++) {
+      const u = (iu / U_STEPS) * Math.PI * 2;
+      for (let iv = 1; iv <= V_STEPS; iv++) {
+        const v = iv / V_STEPS; // от 0 (центр) до 1 (внешние лепестки)
+
+        // Формула 3D-розы с закрученными лепестками
+        const petalWave = 1 - 0.5 * Math.pow(
+          Math.abs(Math.sin((2.5 * u + v * 3.8) * Math.PI * 0.5)),
+          1.45
+        );
+        const openFactor = (0.18 + 0.82 * bloom) * Math.pow(v, 0.72);
+        const r = 16.5 * openFactor * (0.62 + 0.38 * petalWave);
+
+        // Высота лепестка (чашеобразный изгиб и загиб краёв наружу)
+        const cup = Math.pow(v, 1.35) * 11.5 * (0.4 + 0.6 * bloom);
+        const curl = Math.sin(v * Math.PI * 1.15) * 3.2 * petalWave;
+        const yLocal = -cup + curl + (1 - v) * 4.5;
+
+        const xLocal = r * Math.cos(u);
+        const zLocal = r * Math.sin(u);
+
+        // Вращение вокруг Y и наклон к камере (X)
+        const xRot = xLocal * cosR - zLocal * sinR;
+        const zRot = xLocal * sinR + zLocal * cosR;
+
+        const yTilt = yLocal * cosT - zRot * sinT;
+        const zTilt = yLocal * sinT + zRot * cosT;
+
+        const sx = Math.round(cx + xRot * 1.18);
+        const sy = Math.round(cy + yTilt * 0.92);
+
+        if (sx >= 0 && sx < COLS && sy >= 0 && sy < ROWS && zTilt > zbuf[sy][sx]) {
+          zbuf[sy][sx] = zTilt;
+
+          const idx = (sy * COLS + sx) % PHRASE.length;
+
+          // Расчёт объёмного освещения: яркие края лепестков + глубокие тени внутри сгибов
+          const rimLight = Math.pow(petalWave, 2.2);
+          const depthShade = Math.max(0.15, Math.min(1.0, (zTilt + 14) / 28));
+          const outerBoost = Math.pow(v, 1.1) * 0.45;
+          const light = Math.min(1.0, rimLight * 0.65 * depthShade + outerBoost + 0.12);
+
+          const isEdge = petalWave > 0.91 && v > 0.25 && depthShade > 0.45;
+
+          grid[sy][sx] = {
+            ch: PHRASE[idx],
+            r: Math.min(255, Math.floor(250 * light + 18)),
+            g: Math.min(255, Math.floor(42 * Math.pow(light, 1.4) + (isEdge ? 55 : 4))),
+            b: Math.min(255, Math.floor(128 * light + (isEdge ? 60 : 14))),
+            glow: isEdge
+          };
+        }
+      }
+    }
+
+    ctx.font = `bold ${Math.floor(cellH * 0.88)}px "Courier New", monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const cell = grid[y][x];
+        if (!cell) continue;
+        ctx.shadowBlur = cell.glow ? 9 : 0;
+        ctx.shadowColor = cell.glow ? "rgba(255, 95, 170, 0.85)" : "transparent";
+        ctx.fillStyle = `rgb(${cell.r},${cell.g},${cell.b})`;
+        ctx.fillText(
+          cell.ch,
+          offsetX + x * cellW + cellW / 2,
+          offsetY + y * cellH + cellH / 2
+        );
+      }
+    }
+
+    ctx.shadowBlur = 0;
+    requestAnimationFrame(render);
+  }
+
+  requestAnimationFrame(render);
+</script>
+</body>
+</html>
